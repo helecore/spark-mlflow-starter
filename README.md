@@ -1,6 +1,6 @@
 # CorpTech Employee Churn — Spark & MLOps Stack (Starter)
 
-Student starter repository for the **End-to-End MLOps with Apache Spark, Feast, MLflow, Evidently, Prometheus & Grafana** course project. This project extends the **CorpTech Consulting Employee Churn** domain from [`spark-lakehouse-starter`](https://github.com/smoothgrinder/spark-lakehouse-starter) into a full production ML lifecycle.
+Student starter repository for the **End-to-End MLOps wth Apache Spark, Feast, MLflow, Evidently, Prometheus & Grafana** course project. This project extends the **CorpTech Consulting Employee Churn** domain from [`spark-lakehouse-starter`](https://github.com/smoothgrinder/spark-lakehouse-starter) into a full production ML lifecycle.
 
 - **Assignment Specification:** [`docs/STUDENT_ASSIGNMENT.md`](./docs/STUDENT_ASSIGNMENT.md)
 - **Sanity Checks & Checkpoints:** [`docs/SANITY_CHECKS.md`](./docs/SANITY_CHECKS.md)
