@@ -17,6 +17,7 @@ from src.common.config import (
     METRIC_MISSING_VALUE_RATIO,
     METRIC_PREDICTION_DRIFT_SCORE,
 )
+from src.common.spark_session import get_spark_session
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -91,10 +92,41 @@ def test_makefile_recipes_use_tab_indentation() -> None:
             raise AssertionError(f"Makefile recipe line uses spaces instead of TAB: {line!r}")
 
 
+def test_employee_rolling_features_respect_calendar_days_and_employee() -> None:
+    build_features = importlib.import_module("src.01_build_features").build_features
+    spark = get_spark_session("test-employee-rolling-features", master="local[1]")
+    try:
+        snapshots = spark.sql("""
+            SELECT emp_id, CAST(ts AS TIMESTAMP) AS event_timestamp, daily_hours,
+                   is_weekend_work, billable_ratio
+            FROM VALUES
+                ('A', '2026-01-01', 8D, 1, 0.1D),
+                ('A', '2026-01-02', 20D, 0, 0.4D),
+                ('A', '2026-01-24', 18D, 1, 0.5D),
+                ('A', '2026-01-25', 10D, 1, 0.6D),
+                ('A', '2026-01-31', 9D, 0, 0.9D),
+                ('A', '2026-02-01', 99D, 1, 0.2D),
+                ('B', '2026-01-31', 99D, 1, 0.2D)
+            AS snapshots(emp_id, ts, daily_hours, is_weekend_work, billable_ratio)
+        """)
+        row = (
+            build_features(snapshots)
+            .where("emp_id = 'A' AND event_timestamp = TIMESTAMP '2026-01-31 00:00:00'")
+            .first()
+        )
+        assert row.avg_daily_hours_7d == 9.5
+        assert row.avg_daily_hours_30d == 14.25
+        assert row.overtime_days_7d == 1
+        assert row.weekend_work_days_30d == 2
+        assert row.avg_billable_ratio_30d == pytest.approx(0.6)
+        assert row.created_timestamp is not None
+    finally:
+        spark.stop()
+
+
 @pytest.mark.parametrize(
     ("module_name", "kwargs"),
     [
-        ("src.01_build_features", {"input_path": Path("data/raw_T0_train.parquet")}),
         (
             "src.02_train_model",
             {
