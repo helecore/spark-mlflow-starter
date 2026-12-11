@@ -6,6 +6,8 @@ import importlib
 import json
 from pathlib import Path
 
+import numpy as np
+import pandas as pd
 import pytest
 import yaml
 
@@ -124,20 +126,36 @@ def test_employee_rolling_features_respect_calendar_days_and_employee() -> None:
         spark.stop()
 
 
+def test_training_split_starts_validation_at_cutoff_and_scores_profit() -> None:
+    training = importlib.import_module("src.02_train_model")
+    data = pd.DataFrame(
+        {
+            "event_timestamp": pd.to_datetime(
+                ["2026-05-16", "2026-05-14", "2026-05-15", "2026-05-13"], utc=True
+            ),
+            training.TARGET: [1, 0, 0, 1],
+            "probability": [0.8, 0.1, 0.7, 0.9],
+        }
+    )
+    train, validation = training.temporal_split(data, "2026-05-15")
+    assert set(train.index) == {1, 3}
+    assert set(validation.index) == {0, 2}
+
+    class FixedModel:
+        def predict(self, features):
+            return features["probability"].gt(0.5).to_numpy(dtype=int)
+
+        def predict_proba(self, features):
+            positive = features["probability"]
+            return np.column_stack((1 - positive, positive))
+
+    metrics = training.score_model(FixedModel(), validation, validation[training.TARGET])
+    assert metrics == pytest.approx({"roc_auc": 1.0, "f1": 2 / 3, "business_profit_eur": 11_000})
+
+
 @pytest.mark.parametrize(
     ("module_name", "kwargs"),
     [
-        (
-            "src.02_train_model",
-            {
-                "entity_input": Path("data/raw_T0_train.parquet"),
-                "feast_repo": Path("feature_repo"),
-                "experiment_name": "test",
-                "model_name": "test_model",
-                "champion_alias": "champion",
-                "cutoff_date": "2026-05-15",
-            },
-        ),
         (
             "src.03_batch_inference",
             {
