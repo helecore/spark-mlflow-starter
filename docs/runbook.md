@@ -103,4 +103,22 @@ make lint
 docker compose logs -f grafana mlflow
 ```
 
-<!-- TODO (Student): Add notes on any port conflicts, Feast S3 registry debugging, or Grafana alert reload steps you encountered. -->
+### Monitor one batch at a time
+
+Run T1 first to capture the healthy dashboard before T2 activates the global alert rules.
+
+```powershell
+docker compose exec -T spark-jupyter python src/04_drift_monitoring.py --reference data/raw_T0_train.parquet --current data/predictions_T1_normal.parquet --batch-name T1_normal --html-report reports/drift_T1_normal.html
+docker compose exec -T spark-jupyter python src/04_drift_monitoring.py --reference data/raw_T0_train.parquet --current data/predictions_T2_drift.parquet --batch-name T2_drift --html-report reports/drift_T2_drift.html
+```
+
+Open [the Grafana drift dashboard](http://localhost:3000/d/corptech-churn-drift) and wait at least one Prometheus scrape and Grafana evaluation interval. The alerts evaluate the maximum across the published batches. The dashboard identifies each batch and includes the PostgreSQL audit history. HTML reports are saved in `reports/`.
+
+To check the monitoring sinks from the project directory:
+
+```powershell
+Invoke-RestMethod 'http://localhost:9090/api/v1/query?query=mlops_dataset_drift_detected'
+docker compose exec -T postgres psql -U mlops -d mlops_monitoring -c "SELECT evaluated_at, batch_name, dataset_drift_detected, enps_missing_ratio FROM drift_runs ORDER BY evaluated_at DESC;"
+```
+
+After a restart, open Docker Desktop and run `docker compose up -d` to reuse the existing volumes. Check MinIO at `http://localhost:9000/minio/health/live` and MLflow at `http://localhost:5000/health`. If a Feast request fails to resolve `minio`, check service health and retry once the Docker network is responding. If Grafana has no drift data, check Pushgateway at `http://localhost:9091/metrics` and the Pushgateway scrape target in Prometheus before rerunning monitoring.

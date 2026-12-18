@@ -1,26 +1,19 @@
-"""Milestone 3: Decoupled batch inference using MLflow Registry (@champion).
-
-TODO (Student Deliverable):
-1. Remain completely decoupled from `02_train_model.py` (no hardcoded model file paths or
-   training hyperparameters — load purely from MLflow Model Registry via `--model-uri`).
-2. Read the production batch (`--input`, e.g., `raw_T1_prod_normal.parquet` or
-   `raw_T2_prod_drift.parquet`) and compute/enrich the exact inference feature columns
-   expected by the registered model signature.
-3. Load the `@champion` model (`mlflow.pyfunc.load_model` or `mlflow.sklearn.load_model` /
-   `mlflow.lightgbm.load_model`) using `--model-uri`.
-4. Generate `prediction` (`int`, 0/1) and `prediction_proba` (`float`, churn probability)
-   plus `batch_name` and `model_uri` metadata columns.
-5. Save the scored DataFrame (preserving monitored input features such as `daily_hours`,
-   `enps_score`, `compa_ratio`, `work_life_balance`, etc.) to `--output` Parquet for
-   Milestone 4 drift monitoring.
-"""
+"""Score production batches using a model from the MLflow registry."""
 
 from __future__ import annotations
 
 import argparse
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import mlflow
+import mlflow.sklearn
+import numpy as np
+import pandas as pd
 
 from src.common.config import Settings
+from src.common.rolling_features import build_features
+from src.common.spark_session import get_spark_session
 
 
 def run(
@@ -29,12 +22,39 @@ def run(
     batch_name: str,
     model_uri: str,
 ) -> None:
-    """Score a production batch using the @champion model from MLflow Registry."""
-    # TODO (Student — Milestone 3): Load @champion model from MLflow Registry and write
-    # predictions + probabilities to `output_path`.
-    raise NotImplementedError(
-        "TODO (Milestone 3): Implement decoupled batch inference from MLflow @champion."
-    )
+    """Compute rolling features, score a batch, and publish its Parquet output."""
+    mlflow.set_tracking_uri(Settings.from_env().mlflow_tracking_uri)
+    model = mlflow.sklearn.load_model(model_uri)
+    feature_names = list(model.feature_names_in_)
+    (positive_class,) = np.flatnonzero(model.classes_ == 1)
+
+    spark = get_spark_session("corptech-batch-inference")
+    try:
+        raw = spark.read.parquet(input_path.as_posix())
+        batch = build_features(raw).drop("created_timestamp")
+        missing = sorted(set(feature_names).difference(batch.columns))
+        if missing:
+            raise ValueError(f"Missing model inputs: {', '.join(missing)}")
+        scored = batch.toPandas()
+    finally:
+        spark.stop()
+
+    scored["event_timestamp"] = pd.to_datetime(scored["event_timestamp"], utc=True)
+    inputs = scored[feature_names]
+    scored["prediction"] = model.predict(inputs).astype("int32")
+    scored["prediction_proba"] = model.predict_proba(inputs)[:, positive_class]
+    scored["batch_name"] = batch_name
+    scored["model_uri"] = model_uri
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=output_path.parent, suffix=".parquet", delete=False) as handle:
+        temporary_path = Path(handle.name)
+    try:
+        scored.to_parquet(temporary_path, index=False)
+        temporary_path.replace(output_path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
+    print(f"Scored {len(scored):,} rows for {batch_name} using {model_uri}: {output_path}.")
 
 
 def parse_args() -> argparse.Namespace:

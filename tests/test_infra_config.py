@@ -153,32 +153,65 @@ def test_training_split_starts_validation_at_cutoff_and_scores_profit() -> None:
     assert metrics == pytest.approx({"roc_auc": 1.0, "f1": 2 / 3, "business_profit_eur": 11_000})
 
 
-@pytest.mark.parametrize(
-    ("module_name", "kwargs"),
-    [
-        (
-            "src.03_batch_inference",
-            {
-                "input_path": Path("data/raw_T1_prod_normal.parquet"),
-                "output_path": Path("data/predictions_T1_normal.parquet"),
-                "batch_name": "T1_normal",
-                "model_uri": "models:/corptech_employee_churn@champion",
-            },
-        ),
-        (
-            "src.04_drift_monitoring",
-            {
-                "reference_path": Path("data/raw_T0_train.parquet"),
-                "current_path": Path("data/predictions_T1_normal.parquet"),
-                "batch_name": "T1_normal",
-            },
-        ),
-    ],
-)
-def test_student_skeletons_raise_not_implemented(module_name: str, kwargs: dict) -> None:
-    module = importlib.import_module(module_name)
-    with pytest.raises(NotImplementedError):
-        module.run(**kwargs)
+def test_batch_inference_preserves_missing_monitoring_values(tmp_path, monkeypatch) -> None:
+    inference = importlib.import_module("src.03_batch_inference")
+    input_path = tmp_path / "input.parquet"
+    output_path = tmp_path / "output.parquet"
+    pd.DataFrame(
+        {
+            "emp_id": ["A", "A"],
+            "event_timestamp": np.array(["2026-08-01", "2026-08-02"], dtype="datetime64[us]"),
+            "daily_hours": [8.0, 10.0],
+            "is_weekend_work": [0, 1],
+            "billable_ratio": [0.5, 0.7],
+            "enps_score": [7.0, np.nan],
+        }
+    ).to_parquet(input_path, index=False)
+
+    class RegisteredModel:
+        feature_names_in_ = ["avg_daily_hours_7d", "enps_score"]
+        classes_ = np.array([0, 1])
+
+        def predict(self, features):
+            return np.array([0, 1])
+
+        def predict_proba(self, features):
+            assert list(features) == self.feature_names_in_
+            ordered = features.sort_values("avg_daily_hours_7d")
+            assert ordered["avg_daily_hours_7d"].tolist() == [8.0, 9.0]
+            assert ordered["enps_score"].isna().tolist() == [False, True]
+            return np.array([[0.8, 0.2], [0.3, 0.7]])
+
+    monkeypatch.setattr(inference.mlflow.sklearn, "load_model", lambda uri: RegisteredModel())
+    uri = "models:/corptech_employee_churn@champion"
+    inference.run(input_path, output_path, "T2_drift", uri)
+
+    scored = pd.read_parquet(output_path)
+    assert sorted(scored["prediction"].tolist()) == [0, 1]
+    assert sorted(scored["prediction_proba"].tolist()) == [0.2, 0.7]
+    assert scored["daily_hours"].sort_values().tolist() == [8.0, 10.0]
+    assert scored["enps_score"].isna().sum() == 1
+    assert scored["batch_name"].unique().tolist() == ["T2_drift"]
+    assert scored["model_uri"].unique().tolist() == [uri]
+
+
+def test_monitoring_reads_evidently_drift_results() -> None:
+    from evidently import Report
+    from evidently.presets import DataDriftPreset
+
+    monitoring = importlib.import_module("src.04_drift_monitoring")
+    baseline = pd.DataFrame(
+        {"daily_hours": np.arange(100, dtype=float), "enps_score": np.arange(100, dtype=float)}
+    )
+    shifted = baseline.assign(daily_hours=baseline["daily_hours"] * 1.4)
+    snapshot = Report([DataDriftPreset(method="psi")]).run(
+        reference_data=baseline, current_data=shifted
+    )
+
+    share, psi = monitoring.parse_drift_metrics(snapshot.dict()["metrics"])
+    assert share == 0.5
+    assert psi["daily_hours"] > monitoring.CRITICAL_PSI_THRESHOLD
+    assert psi["enps_score"] == pytest.approx(0)
 
 
 def test_docker_compose_and_spark_dockerfile_settings() -> None:
